@@ -1,175 +1,282 @@
-﻿using Newtonsoft.Json;
-using Newtonsoft.Json.Linq;
-using System;
-using System.Linq;
+﻿using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Net;
 using System.Text;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 namespace Json2HtmlTable
 {
+    /// <summary>
+    /// Converts JSON strings into HTML table markup using Newtonsoft.Json.
+    /// </summary>
     public class Json2Html
     {
-        private readonly string border = "";
-        public Json2Html(bool IsWithTableBorder = false, string css = null)
+        private const string InvalidJsonResult = "Invalid Json";
+        private const string DefaultStyleTag = "<style>table,td,th{border:1px solid #000;border-collapse:collapse;padding:0;margin:0}table table{border-style:hidden;width:100%}td,th{padding: 1px;}</style>";
+
+        private static readonly JsonLoadSettings LoadSettings = new JsonLoadSettings
         {
-            if (IsWithTableBorder)
-                border = " border=1";
+            CommentHandling = CommentHandling.Ignore,
+            LineInfoHandling = LineInfoHandling.Ignore
+        };
 
-            if (string.IsNullOrEmpty(css))
-                html.Append("<style> td{border:1px solid black}th{border:1px solid red}</style>");
-            else
-                html.Append("<style>" + css + "</style>");
-        }
-
-        private StringBuilder html = new StringBuilder();
-
-        public string GetJson2Html(string json)
+        /// <summary>
+        /// Converts a JSON string into an HTML <c>&lt;table&gt;</c> representation.
+        /// </summary>
+        /// <param name="jsonTxt">The JSON string to convert. Supports trailing commas and comments.</param>
+        /// <param name="setDefaultStyle">
+        /// When <see langword="true"/>, appends a default <c>&lt;style&gt;</c> block to valid HTML output.
+        /// </param>
+        /// <returns>
+        /// An HTML table string representing the JSON structure, or <c>"Invalid Json"</c> if
+        /// <paramref name="jsonTxt"/> is null, whitespace, or invalid JSON.
+        /// </returns>
+        public string GetJson2Html(string jsonTxt, bool setDefaultStyle = false)
         {
+            if (string.IsNullOrWhiteSpace(jsonTxt))
+            {
+                return InvalidJsonResult;
+            }
+
+            JToken root;
             try
             {
-                object dynamicJson = JsonConvert.DeserializeObject<object>(json);
-
-                if (dynamicJson?.GetType() == typeof(JArray))
-                {
-                    JArray jArray = (JArray)dynamicJson;
-                    foreach (JToken jItem in jArray)
-                    {
-                        if (jItem.Type != JTokenType.Object)
-                        {
-                            if (jItem.Type != JTokenType.Array)
-                            {
-                                html.Append("<table><tbody><tr><td>" + ((JValue)jItem).Value + "</td></tr><tbody></table>");
-                            }
-                            else
-                            {
-                                GetArrayJson2Html(jItem);
-                            }
-                        }
-                        else
-                        {
-                            GetObjectJson2Html((JObject)jItem);
-                        }
-                        html.Append("<br />");
-                    }
-                }
-                else if (dynamicJson?.GetType() == typeof(JObject))
-                {
-                    GetObjectJson2Html((JObject)dynamicJson);
-                }
+                root = ParseJson(jsonTxt);
             }
-            catch (Exception)
+            catch (JsonException)
             {
+                return InvalidJsonResult;
             }
-            return html.ToString();
+
+            var htmlTable = new StringBuilder();
+            ProcessRootElement(root, htmlTable);
+
+            if (setDefaultStyle)
+            {
+                htmlTable.Append(DefaultStyleTag);
+            }
+
+            return htmlTable.ToString();
         }
 
-        private void GetObjectJson2Html(JObject jObject)
+        private static JToken ParseJson(string jsonTxt)
         {
-            try
+            using (var stringReader = new StringReader(jsonTxt))
+            using (var jsonReader = new JsonTextReader(stringReader))
             {
-                html.Append("<table" + border + "><tbody>");
-                foreach (JProperty jProperty in jObject.Properties())
+                jsonReader.DateParseHandling = DateParseHandling.None;
+                jsonReader.FloatParseHandling = FloatParseHandling.Decimal;
+
+                JToken token = JToken.Load(jsonReader, LoadSettings);
+
+                if (jsonReader.Read())
                 {
-                    html.Append("<tr><td><b>" + jProperty.Name + "</b></td><td>");
-                    foreach (JToken jToken in jProperty)
-                    {
-                        if (jToken.Type == JTokenType.Array)
-                            GetArrayJson2Html(jToken);
-                        else if (jToken.Type == JTokenType.Object)
-                        {
-                            html.Append("<table" + border + "><thead><tr>");
-                            JObject jObj = (JObject)jToken;
-                            var jObjProList = jObj.Properties().Select(x => x.Name);
-                            foreach (string strProperty in jObjProList) html.Append("<th>" + strProperty + "</th>");
-                            html.Append("</tr></thead><tbody><tr>");
-                            foreach (JProperty jProp in jObj.Properties())
-                            {
-                                if (jProp.Value.Type == JTokenType.Array)
-                                {
-                                    html.Append("<td>");
-                                    GetArrayJson2Html(jProp.Value);
-                                    html.Append("</td>");
-                                }
-                                else if (jProp.Value.Type == JTokenType.Object)
-                                {
-                                    html.Append("<td>");
-                                    GetObjectJson2Html((JObject)jProp.Value);
-                                    html.Append("</td>");
-                                }
-                                else
-                                    html.Append("<td>" + jProp.Value + "</td>");
-                            }
-                            html.Append("</tr></tbody></table>");
-                        }
-                        else
-                            html.Append(jToken);
-                    }
-                    html.Append("</td></tr>");
+                    throw new JsonReaderException("Additional text encountered after finished reading JSON content.");
                 }
-                html.Append("</tbody></table>");
-            }
-            catch (Exception)
-            {
+
+                return token;
             }
         }
 
-        private void GetArrayJson2Html(JToken jToken)
+        private static void ProcessRootElement(JToken root, StringBuilder htmlTable)
         {
-            try
+            if (root.Type == JTokenType.Object)
             {
-                html.Append("<table" + border + "><thead><tr>");
-
-                foreach (var _jToken in jToken)
+                if (!ProcessObject((JObject)root, htmlTable))
                 {
-                    if (_jToken is null)
-                    {
-                        continue;
-                    }
+                    htmlTable.Append("<table></table>");
+                }
+                return;
+            }
 
-                    if (_jToken.Type != JTokenType.Object && _jToken.Type != JTokenType.Array)
+            if (root.Type == JTokenType.Array)
+            {
+                if (!ProcessArray((JArray)root, htmlTable))
+                {
+                    htmlTable.Append("<table></table>");
+                }
+                return;
+            }
+
+            htmlTable.Append("<table><tr>");
+            AppendPrimitiveCell(root, htmlTable);
+            htmlTable.Append("</tr></table>");
+        }
+
+        private static void ProcessCellValue(JToken token, StringBuilder htmlTable)
+        {
+            switch (token.Type)
+            {
+                case JTokenType.Object:
+                    htmlTable.Append("<td>");
+                    ProcessObject((JObject)token, htmlTable);
+                    htmlTable.Append("</td>");
+                    break;
+                case JTokenType.Array:
+                    htmlTable.Append("<td>");
+                    ProcessArray((JArray)token, htmlTable);
+                    htmlTable.Append("</td>");
+                    break;
+                default:
+                    AppendPrimitiveCell(token, htmlTable);
+                    break;
+            }
+        }
+
+        private static void AppendPrimitiveCell(JToken token, StringBuilder htmlTable)
+        {
+            switch (token.Type)
+            {
+                case JTokenType.String:
+                    htmlTable.Append("<td>")
+                        .Append(WebUtility.HtmlEncode(token.Value<string>() ?? string.Empty))
+                        .Append("</td>");
+                    break;
+                case JTokenType.Integer:
+                case JTokenType.Float:
+                    htmlTable.Append("<td>")
+                        .Append(FormatNumber((JValue)token))
+                        .Append("</td>");
+                    break;
+                case JTokenType.Boolean:
+                    htmlTable.Append("<td>")
+                        .Append(token.Value<bool>() ? "true" : "false")
+                        .Append("</td>");
+                    break;
+                case JTokenType.Null:
+                    htmlTable.Append("<td>null</td>");
+                    break;
+                default:
+                    htmlTable.Append("<td></td>");
+                    break;
+            }
+        }
+
+        private static string FormatNumber(JValue value)
+        {
+            if (value.Value is IFormattable formattable)
+            {
+                return formattable.ToString(null, CultureInfo.InvariantCulture);
+            }
+
+            return value.ToString(CultureInfo.InvariantCulture);
+        }
+
+        private static bool ProcessObject(JObject jObject, StringBuilder htmlTable)
+        {
+            bool hasProperties = false;
+
+            foreach (JProperty property in jObject.Properties())
+            {
+                if (property.Value.Type == JTokenType.Undefined)
+                {
+                    continue;
+                }
+
+                if (!hasProperties)
+                {
+                    htmlTable.Append("<table>");
+                    hasProperties = true;
+                }
+
+                htmlTable.Append("<tr><th>")
+                    .Append(WebUtility.HtmlEncode(property.Name))
+                    .Append("</th>");
+
+                ProcessCellValue(property.Value, htmlTable);
+
+                htmlTable.Append("</tr>");
+            }
+
+            if (hasProperties)
+            {
+                htmlTable.Append("</table>");
+            }
+
+            return hasProperties;
+        }
+
+        private static bool ProcessArray(JArray jArray, StringBuilder htmlTable)
+        {
+            if (jArray.Count == 0)
+            {
+                return false;
+            }
+
+            if (TryProcessObjectArray(jArray, htmlTable))
+            {
+                return true;
+            }
+
+            htmlTable.Append("<table><tr>");
+            foreach (JToken element in jArray)
+            {
+                ProcessCellValue(element, htmlTable);
+            }
+            htmlTable.Append("</tr></table>");
+
+            return true;
+        }
+
+        private static bool TryProcessObjectArray(JArray jArray, StringBuilder htmlTable)
+        {
+            var headers = new List<string>();
+            var seenHeaders = new HashSet<string>(StringComparer.Ordinal);
+
+            foreach (JToken element in jArray)
+            {
+                if (element.Type != JTokenType.Object)
+                {
+                    return false;
+                }
+
+                foreach (JProperty property in ((JObject)element).Properties())
+                {
+                    if (property.Value.Type != JTokenType.Undefined && seenHeaders.Add(property.Name))
                     {
-                        html.Append("<td>" + ((JValue)_jToken).Value + "</td>");
+                        headers.Add(property.Name);
+                    }
+                }
+            }
+
+            if (headers.Count == 0)
+            {
+                return false;
+            }
+
+            htmlTable.Append("<table><thead><tr>");
+            foreach (string header in headers)
+            {
+                htmlTable.Append("<th>")
+                    .Append(WebUtility.HtmlEncode(header))
+                    .Append("</th>");
+            }
+            htmlTable.Append("</tr></thead><tbody>");
+
+            foreach (JToken element in jArray)
+            {
+                var jObject = (JObject)element;
+                htmlTable.Append("<tr>");
+                foreach (string header in headers)
+                {
+                    JToken? value = jObject[header];
+                    if (value != null && value.Type != JTokenType.Undefined)
+                    {
+                        ProcessCellValue(value, htmlTable);
                     }
                     else
                     {
-                        foreach (JProperty jProperty in _jToken.Cast<JProperty>())
-                        {
-                            html.Append("<th>" + jProperty.Name + "</th>");
-                        }
-                        break;
+                        htmlTable.Append("<td></td>");
                     }
                 }
+                htmlTable.Append("</tr>");
+            }
 
-                html.Append("</tr></thead><tbody>");
-                foreach (JToken j_Token in (JArray)jToken)
-                {
-                    html.Append("<tr>");
-                    foreach (JProperty jProperty in j_Token.Cast<JProperty>())
-                    {
-                        if (jProperty.HasValues)
-                        {
-                            if (jProperty.Value.Type == JTokenType.Array)
-                            {
-                                html.Append("<td>");
-                                GetArrayJson2Html(jProperty.Value);
-                                html.Append("</td>");
-                            }
-                            else if (jProperty.Value.Type == JTokenType.Object)
-                            {
-                                html.Append("<td>");
-                                GetObjectJson2Html((JObject)jProperty.Value);
-                                html.Append("</td>");
-                            }
-                            else
-                                html.Append("<td>" + jProperty.Value + "</td>");
-                        }
-                    }
-                    html.Append("</tr>");
-                }
-                html.Append("</tbody></table>");
-            }
-            catch (Exception)
-            {
-            }
+            htmlTable.Append("</tbody></table>");
+            return true;
         }
     }
 }
